@@ -1,8 +1,10 @@
+import {mount,record} from './premium.js?v=090';
+let premium,film=[],best=[],replayAt=null,seenEvent=0,priority=0,tail=0,lastSample=-100,reviewCourt,reviewClock=0;
 import {sideLabel} from './themes.js?v=082';
 import {createGame,clamp,emptyInput} from './engine.js?v=082';
 import {FEATURED,DEMO_LEADERS,ROLE_LABELS} from './featured.js?v=082';
 import {configureAthletes,makeAthleteRenderer} from './athletes.js?v=082';
-import {makeCourt} from './court.js?v=082';
+import {makeCourt} from './court.js?v=090';
 
 const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const league=await fetch('/league.json').then(r=>{if(!r.ok)throw Error('The league roster could not load. Reload this page.');return r.json();});
@@ -27,7 +29,7 @@ function saveSession(){try{localStorage.setItem(storeKey,JSON.stringify(session)
 function forget(){try{localStorage.removeItem(storeKey);}catch(e){}session=null;$('savedSession').hidden=true;}
 const rosterArt=makeAthleteRenderer({onLoad:drawRosterPortraits});
 function portrait(side,i,id){const player=FEATURED.find(p=>p.id===id);return `<canvas width="128" height="128" class="portrait sprite-portrait" data-athlete="${esc(player.name)}" data-side="${side}" aria-hidden="true"></canvas>`;}
-function drawRosterPortraits(){
+function drawRosterPortraits(){premium?.paint();if($('roomLobby').hidden)return;
  for(const canvas of $('roster')?.querySelectorAll?.('canvas[data-athlete]')||[]){
   const name=canvas.dataset.athlete,p={name,id:0,team:Number(canvas.dataset.side),x:0,y:0,vx:0,vy:0,jump:0,hold:0};
   const ctx=canvas.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,128,128);ctx.save();ctx.translate(64,122);ctx.scale(1.05,1.05);rosterArt.draw(ctx,p,{ps:[p],phase:'playing',ball:{owner:-1}},1000,{facingX:1,forcePose:{name:'idle',frame:0}});ctx.restore();
@@ -48,7 +50,7 @@ async function api(path,body,auth=false){const headers={'Content-Type':'applicat
 async function enterCourt(quick=false){$('loginError').textContent='';$('createBtn').disabled=$('findRivalBtn').disabled=true;
  try{if(session&&(!hasInvite||session.code!==invited)){try{await api(`/api/rooms/${session.code}/leave`,{},true);}catch{}forget();}
  const path=hasInvite?`/api/rooms/${invited}/join`:quick?'/api/play':'/api/rooms';const result=await api(path,{teamId:$('teamInput').value,mode:$('modeInput').value,weekEnding:$('weekInput').value,leaders:chosenLeaders(),leadersConfirmed:$('leadersConfirm').checked});session={token:result.token,code:result.room.code,side:result.side};saveSession();selected=team($('teamInput').value).players.slice(0,2).map(p=>p.id);statDraft={};room=result.room;ready=false;enterRoom();connect();}catch(e){error('loginError',e);}finally{$('createBtn').disabled=$('findRivalBtn').disabled=false;}}
-function enterRoom(){$('entry').hidden=true;$('roomLobby').hidden=false;$('savedSession').hidden=true;renderRoom();}
+function enterRoom(){$('livePanel').close?.();$('entry').hidden=true;$('roomLobby').hidden=false;$('savedSession').hidden=true;renderRoom();}
 function send(m){if(ws?.readyState===WebSocket.OPEN&&ws.bufferedAmount<100000)ws.send(JSON.stringify(m));}
 function connect(){clearTimeout(retryTimer);manualLeave=false;const current=ws;if(current){current.onclose=null;current.close();}const url=new URL(`/api/rooms/${session.code}/socket`,location.href);url.protocol=location.protocol==='https:'?'wss:':'ws:';ws=new WebSocket(url,['fd-v1','fd-session.'+session.token]);$('roomConnection').textContent='CONNECTING';lastMessageAt=performance.now();
  ws.onopen=()=>{lastMessageAt=performance.now();send({type:'active',active:!document.hidden&&!localExit});};
@@ -87,17 +89,27 @@ $('forgetSession').onclick=()=>{forget();toast('Saved duel forgotten. The old ro
 function neutralTeam(t,ids){return {name:t.name,score:0,confirmed:true,players:t.players.map(p=>({name:p.name,h:p.heightCm,w:p.weightKg,gp:0,pts:0,reb:0,ast:0,three:0,stl:0,blk:0,injured:false,startOnFire:Object.values(chosenLeaders()).includes(p.id),selected:ids.includes(p.id)}))};}
 function practicePlayers(){const t=team($('practiceHome').value),opts=t.players.map(p=>`<option value="${p.id}">${esc(p.name)} · ${esc(p.heightDisplay)} · ${p.weightLb} lb</option>`).join('');$('practicePlayer1').innerHTML=$('practicePlayer2').innerHTML=opts;$('practicePlayer2').selectedIndex=1;}
 $('practiceHome').onchange=practicePlayers;practicePlayers();
-$('practiceBtn').onclick=()=>{if($('practiceHome').value===$('practiceAway').value)return toast('Choose two different fantasy teams.');const picks=[$('practicePlayer1').value,$('practicePlayer2').value];if(picks[0]===picks[1])return toast('Select two different players.');const h=team($('practiceHome').value),a=team($('practiceAway').value);practiceTeams=[neutralTeam(h,picks),neutralTeam(a,a.players.slice(0,2).map(p=>p.id))];practice=createGame(practiceTeams,{practice:true});snapshot=practice.state;pausedReason='';showGame();};
-function showGame(){gameVisible=true;acc=0;localExit=false;lastDraw=null;lastSnapshotAt=performance.now();hideResult();$('lobby').hidden=true;$('game').hidden=false;$('homeName').textContent=practice?practiceTeams[0].name:team(room.owners[0].teamId).name;$('awayName').textContent=practice?practiceTeams[1].name:team(room.owners[1].teamId).name;$('gameTip').textContent=practice?'Arrows / WASD: move · Space: shoot / tap near rim to dunk · E: pass · Shift: boost':'Both owners must keep the browser visible. Your side: '+(sideLabel(session.side))+'.';resetInputs();court.resize();}
-function goLobby(){gameVisible=false;practice=null;snapshot=null;localExit=false;pausedReason='';resetInputs();hideResult();$('exitModal').hidden=true;$('game').hidden=true;$('lobby').hidden=false;if(room)renderRoom();}
-function displayResult(m){if(!$('resultModal').hidden)return;const s=ownerSide(),winner=m.scores[0]>m.scores[1]?0:1,st=m.stats[s],names=practice?practiceTeams.map(t=>t.name):room.owners.map(o=>team(o.teamId).name);$('resultMode').textContent=practice?'WARM-UP COMPLETE':room.mode==='week'?'FINAL-WEEK DUEL COMPLETE':'LIVE GAMEPLAY TEST COMPLETE';$('resultTitle').textContent=winner===s?'The week is yours.':'Rival takes the duel.';$('resultScore').textContent=m.scores.join('–');$('resultDetail').textContent=`${names[winner]} wins. Your side: ${st.made}/${st.attempts} shots, ${st.threes} threes, ${st.dunks} dunks, ${st.steals} steals.`;$('resultNote').textContent=practice?'Practice against AI. Neutral weekly abilities.':room.mode==='test'?'Gameplay test only. Neutral weekly abilities. No ESPN result changed.':'Record this result in your league by agreement. No ESPN result changed.';$('rematchBtn').hidden=!practice;$('resultModal').hidden=false;}
+$('practiceBtn').onclick=()=>{if($('practiceHome').value===$('practiceAway').value)return toast('Choose two different fantasy teams.');const picks=[$('practicePlayer1').value,$('practicePlayer2').value];if(picks[0]===picks[1])return toast('Select two different players.');const h=team($('practiceHome').value),a=team($('practiceAway').value);practiceTeams=[neutralTeam(h,picks),neutralTeam(a,premium?.away||a.players.slice(0,2).map(p=>p.id))];practice=createGame(practiceTeams,{practice:true});snapshot=practice.state;pausedReason='';showGame();};
+function showGame(){
+ film=[];best=[];replayAt=null;seenEvent=priority=tail=0;lastSample=-100;reviewCourt=null;$('endReplay').hidden=true;$('watch').hidden=true;lastScores='0,0';
+ if(practice&&premium?.race){snapshot.time=3600;snapshot.target=11}
+ document.activeElement?.blur?.();
+gameVisible=true;acc=0;localExit=false;lastDraw=null;lastSnapshotAt=performance.now();hideResult();$('lobby').hidden=true;$('game').hidden=false;$('homeName').textContent=practice?practiceTeams[0].name:team(room.owners[0].teamId).name;$('awayName').textContent=practice?practiceTeams[1].name:team(room.owners[1].teamId).name;$('gameTip').textContent=practice?'Arrows / WASD: move · Space: shoot / tap near rim to dunk · E: pass · Shift: boost':'Both owners must keep the browser visible. Your side: '+(sideLabel(session.side))+'.';resetInputs();court.resize();}
+function goLobby(){gameVisible=false;practice=null;snapshot=null;localExit=false;pausedReason='';resetInputs();hideResult();$('exitModal').hidden=true;$('game').hidden=true;$('lobby').hidden=false;if(room)renderRoom();else premium?.paint();}
+function displayResult(m){if(replayAt!==null||!$('resultModal').hidden)return;const s=ownerSide(),winner=m.scores[0]>m.scores[1]?0:1,st=m.stats[s],names=practice?practiceTeams.map(t=>t.name):room.owners.map(o=>team(o.teamId).name);$('resultMode').textContent=practice?'WARM-UP COMPLETE':room.mode==='week'?'FINAL-WEEK DUEL COMPLETE':'LIVE GAMEPLAY TEST COMPLETE';$('resultTitle').textContent=winner===s?'The week is yours.':'Rival takes the duel.';$('resultScore').textContent=m.scores.join('–');$('resultDetail').textContent=`${names[winner]} wins. Your side: ${st.made}/${st.attempts} shots, ${st.threes} threes, ${st.dunks} dunks, ${st.steals} steals.`;$('resultNote').textContent=practice?'Practice against AI. Neutral weekly abilities.':room.mode==='test'?'Gameplay test only. Neutral weekly abilities. No ESPN result changed.':'Record this result in your league by agreement. No ESPN result changed.';$('rematchBtn').hidden=!practice;$('resultModal').hidden=false;
+ $('watch').hidden=best.length===0;
+ $('resultTitle').textContent=winner===s?'Victory':'Defeat';
+ $('resultMode').textContent=practice?(m.target?'FIRST TO 11':'TWO MINUTES'):'LIVE DUEL';
+ $('resultDetail').textContent=names[winner]+' wins';
+ $('boxStats').innerHTML=[['Field goals',x=>x.made+'/'+x.attempts],['Threes',x=>x.threes],['Dunks',x=>x.dunks],['Steals',x=>x.steals]].map(([name,f])=>'<div class="lineStat"><strong>'+f(m.stats[0])+'</strong>'+name+'<strong>'+f(m.stats[1])+'</strong></div>').join('');
+ record({w:winner===s,opponent:names[1-s],score:m.scores[s]+' – '+m.scores[1-s],mode:practice?(m.target?'11':'CPU'):'Live'});}
 $('rematchBtn').onclick=()=>{practice=createGame(practiceTeams,{practice:true});snapshot=practice.state;pausedReason='';showGame();};$('backBtn').onclick=()=>{if(practice)goLobby();else leaveRoom();};
 function action(type){if(!gameVisible||pausedReason||snapshot?.phase!=='playing')return;events.push({type,seq:++eventSeq});if(practice){practice.setInput(0,control,[type]);events=[];}else sendInput();}
 function sendInput(){if(!gameVisible||practice)return;send({type:'input',control,events:events.slice(0,8)});}
-function resetInputs(){control=emptyInput();events=[];keys.clear();joyPointer=shotPointer=boostPointer=null;$('knob').style.transform='translate(0,0)';if(practice)practice.clear(0);else if(ws?.readyState===WebSocket.OPEN)send({type:'input',control,events:[{type:'cancel',seq:++eventSeq}]});}
+function resetInputs(){control=emptyInput();events=[];keys.clear();joyPointer=shotPointer=boostPointer=null;$('knob').style.transform='translate(0,0)';if(practice){practice.clear(0);if(practice.state.ps)practice.state.ps.forEach(p=>p.hold=0);}else if(ws?.readyState===WebSocket.OPEN)send({type:'input',control,events:[{type:'cancel',seq:++eventSeq}]});}
 const keys=new Set();
 function keyMove(){let x=(keys.has('d')||keys.has('arrowright')?1:0)-(keys.has('a')||keys.has('arrowleft')?1:0),y=(keys.has('s')||keys.has('arrowdown')?1:0)-(keys.has('w')||keys.has('arrowup')?1:0),v=court.orientInput(x,y);control.x=v.x;control.y=v.y;control.boost=keys.has('shift');}
-document.addEventListener('keydown',e=>{if(!gameVisible||!$('resultModal').hidden||!$('exitModal').hidden)return;const k=e.key.toLowerCase();if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright',' ','shift','e'].includes(k)){e.preventDefault();if(!e.repeat){if(k===' ')action('down');if(k==='e')action('pass');}keys.add(k);keyMove();}});
+document.addEventListener('keydown',e=>{if(!gameVisible||!$('resultModal').hidden||!$('exitModal').hidden)return;const k=e.key.toLowerCase();if(replayAt!==null){if(k==='escape')closeReview();return}if(k==='escape'){ $('exitBtn').onclick();return }if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright',' ','shift','e'].includes(k)){e.preventDefault();if(!e.repeat){if(k===' ')action('down');if(k==='e')action('pass');}keys.add(k);keyMove();}});
 document.addEventListener('keyup',e=>{const k=e.key.toLowerCase();if(keys.has(k)){keys.delete(k);if(k===' ')action('up');keyMove();}});
 function setJoy(e){const r=$('stick').getBoundingClientRect(),dx=e.clientX-r.left-r.width/2,dy=e.clientY-r.top-r.height/2,max=r.width*.32,d=Math.hypot(dx,dy),scale=d>max?max/d:1,v=court.orientInput(clamp(dx/max,-1,1),clamp(dy/max,-1,1));control.x=v.x;control.y=v.y;$('knob').style.transform=`translate(${dx*scale}px,${dy*scale}px)`;}
 $('stick').onpointerdown=e=>{e.preventDefault();if(joyPointer!==null)return;joyPointer=e.pointerId;e.currentTarget.setPointerCapture(e.pointerId);setJoy(e);};$('stick').onpointermove=e=>{if(e.pointerId===joyPointer)setJoy(e);};function endJoy(e){if(e.pointerId!==joyPointer)return;joyPointer=null;control.x=control.y=0;$('knob').style.transform='translate(0,0)';}$('stick').onpointerup=endJoy;$('stick').onpointercancel=endJoy;
@@ -107,16 +119,32 @@ $('exitBtn').onclick=()=>{localExit=true;resetInputs();pausedReason='Decide whet
 window.addEventListener('blur',()=>{resetInputs();});document.addEventListener('visibilitychange',()=>{resetInputs();away=document.hidden;if(gameVisible){if(practice)pausedReason=away?'Return to the court to resume.':localExit?'Decide whether to keep playing.':'';else{if(away)pausedReason='Both owners must return to the court.';send({type:'active',active:!away&&!localExit});}}});
 $('muteBtn').onclick=()=>{soundOn=!soundOn;$('muteBtn').textContent=soundOn?'Sound on':'Sound off';beep(520);};
 function beep(f=650){if(!soundOn)return;try{audio??=new(window.AudioContext||window.webkitAudioContext)();audio.resume();const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=f;o.type='triangle';g.gain.setValueAtTime(.055,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.12);o.connect(g);g.connect(audio.destination);o.start();o.stop(audio.currentTime+.13);}catch(e){}}
-let previous=performance.now(),acc=0,lastScores='0,0';function frame(now){requestAnimationFrame(frame);const delta=Math.min(.1,(now-previous)/1000);previous=now;if(gameVisible&&snapshot){if(practice){practice.pause(pausedReason);practice.setInput(0,control);acc+=delta;while(acc>=1/60){practice.step(1/60);acc-=1/60;}snapshot=practice.state;if(snapshot.phase==='ended')displayResult(snapshot);}else{
+let previous=performance.now(),acc=0,lastScores='0,0';function frame(now){requestAnimationFrame(frame);const delta=Math.min(.1,(now-previous)/1000);previous=now;if(gameVisible&&snapshot){if(replayAt!==null){
+ const elapsed=(now-replayAt)*.76,frame=best.find(f=>f.at>=best[0].at+elapsed)||best.at(-1);reviewClock=elapsed;reviewCourt.draw(frame.m);
+ if(elapsed>best.at(-1).at-best[0].at+750)closeReview();return;
+ }if(practice){if(snapshot.target)snapshot.time=3600;practice.pause(pausedReason);practice.setInput(0,control);acc+=delta;while(acc>=1/60){practice.step(1/60);acc-=1/60;}snapshot=practice.state;if(snapshot.target&&Math.max(...snapshot.scores)>=11&&snapshot.phase==='playing')snapshot.phase='ended';if(snapshot.phase==='ended')displayResult(snapshot);}else{
  if(now-lastSent>=33){lastSent=now;sendInput();}
  if(now-lastMessageAt>4500)pausedReason='Waiting for the room connection…';
  }
- const label=practice?'WARM-UP · VS AI':`${sideLabel(session.side)} · ${latency}ms`;$('connection').textContent=label;
+ const label=practice?(snapshot.target?'FIRST TO 11 · CPU':'2 MIN · CPU'):`${sideLabel(session.side)} · ${latency}ms`;$('connection').textContent=label;
  // Ease player positions between authoritative snapshots; never infer scores.
  let render=snapshot;if(!practice){render=JSON.parse(JSON.stringify(snapshot));if(lastDraw){const alpha=1-Math.exp(-delta*25);for(let i=0;i<4;i++){render.ps[i].x=lastDraw.ps[i].x+(snapshot.ps[i].x-lastDraw.ps[i].x)*alpha;render.ps[i].y=lastDraw.ps[i].y+(snapshot.ps[i].y-lastDraw.ps[i].y)*alpha;}}lastDraw=render;}
+ if(!pausedReason&&render.phase!=='ended'&&now-lastSample>=30){
+ lastSample=now;const shot={at:now,m:JSON.parse(JSON.stringify(render))};film.push(shot);if(film.length>95)film.shift();
+ if(priority<=1&&render.scores.join(',')!==lastScores){priority=1;best=film.slice();tail=now+1250}
+ const ev=render.playEvent;
+ if(ev&&ev.id>seenEvent){seenEvent=ev.id;const rank=ev.kind==='dunk'?4:ev.kind==='block'?3:ev.kind==='steal'?2:0;
+ if(rank&&rank>=priority){priority=rank;best=film.slice();tail=now+1250}}
+ if(now<tail&&best.at(-1)!==shot)best.push(shot);
+ }
  court.draw(render);const scoreKey=snapshot.scores.join(',');if(scoreKey!==lastScores){lastScores=scoreKey;beep();}
  }if(session&&ws?.readyState===WebSocket.OPEN&&now-lastPing>1800){lastPing=now;send({type:'ping',at:now});}}requestAnimationFrame(frame);
 // Report real connection failures in the page, including static-only hosting.
 window.addEventListener('unhandledrejection',e=>{toast(e.reason?.message||'The game could not finish loading. Reload the page.');});
 
 window.addEventListener('error',e=>{if(gameVisible){pausedReason='A game error occurred. Exit and retry, then tell us what happened.';toast(e.message||'Game error. Exit and retry.');}});
+
+function closeReview(){replayAt=null;$('endReplay').hidden=true;$('resultModal').hidden=false;court.resize()}
+$('watch').onclick=()=>{if(!best.length)return;reviewClock=0;reviewCourt=makeCourt({$,ownerSide,getPaused:()=>'',clock:()=>reviewClock,observe:false});reviewCourt.resize();replayAt=performance.now();$('resultModal').hidden=true;$('endReplay').hidden=false};
+$('endReplay').onclick=closeReview;
+if(document.querySelectorAll)premium=mount({$,league,team,FEATURED,rosterArt,hasInvite,practicePlayers,toast});
